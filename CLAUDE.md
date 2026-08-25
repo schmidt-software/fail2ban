@@ -25,8 +25,9 @@ make yaegi_test     # vendors deps, then runs the plugin through Yaegi (mirrors 
 
 - Run a single test: `go test -race -tags DEBUG,TEST -run TestName ./pkg/...`
 - Tools (goreleaser, golangci-lint, misspell, govulncheck) are declared in `go.mod`'s `tool` block and invoked via `go tool <name>`, not installed globally.
-- `docker compose up` runs a local Traefik + whoami instance wired to this plugin for manual/e2e testing (see `docker-compose.yml`, `ci/yamls/traefik-ci.yaml`).
+- `docker compose up` runs a local Traefik + whoami + Redis instance wired to this plugin for manual/e2e testing (see `docker-compose.yml`, `ci/yamls/traefik-ci.yaml`).
 - `ci/scripts/*.sh` + `ci/yamls/*.yaml` drive the e2e suite (`no-rules`, `local-banned`, `local-whited`) run against a real Traefik binary in CI.
+- `make test-redis` (`REDIS_TEST_ADDR` env var, default `localhost:6379`) runs the Redis-backed store's integration tests (build tag `redis_integration`) against a real Redis, e.g. `docker run --rm -d -p 6379:6379 redis:7-alpine`. This suite self-skips (not run by `make test`/`make ci`) and has its own CI job (`.github/workflows/main.yml`) with a `redis:7-alpine` service container.
 
 ## Architecture
 
@@ -58,15 +59,23 @@ wrapped handler (a ban should respond immediately, not reach the backend).
    falling back to `RemoteAddr` with a warning if the header is absent or
    invalid) and stores it in the request context. Every downstream handler
    reads it via `data.GetData(r)` instead of re-deriving it.
-5. **`pkg/fail2ban`** holds the ban-state map (`IPs map[string]ipchecking.IPViewed`,
-   guarded by `MuIP`). Two entry points with different semantics:
+5. **`pkg/fail2ban`** holds the ban state behind a `pkg/fail2ban/store.Store`
+   interface (`Get`/`Update`/`Close`), not a raw map — `Update` is a
+   read-modify-write keyed by IP, atomic per backend. Two default
+   implementations: `store/memory` (mutex+map, default, unbounded/no TTL)
+   and `store/redisstore` (see point 10). The ban-decision branching itself
+   lives in pure, store-independent functions (`decideShouldAllow`,
+   `decideIsNotBanned`) so it's testable without any store. Three entry
+   points on `Fail2Ban`:
    - `ShouldAllow` (used by the status-code handler): increments the failure
      counter as it evaluates — call only when a request should count as a
      retry.
    - `IsNotBanned` (used by `pkg/fail2ban/handler`): read-only ban check, does
      not consume a retry.
-   `pkg/url/deny` mutates `f2b.IPs` directly (bypassing both of the above) to
-   record an immediate ban when a URL matches a block regexp.
+   - `Ban` (used by `pkg/url/deny`): unconditional deny-write, bypassing the
+     counting logic of the two methods above, for URL-regexp-triggered bans.
+   All three fail open (log + return "allowed"/no-op) if the store returns an
+   error, e.g. Redis becoming unreachable at runtime.
 6. **`pkg/ipchecking`** implements CIDR/IP matching (`NetIPs.Contains`) shared
    by allowlist, denylist, and fail2ban's own allowlist bypass.
 7. **`pkg/rules.TransformRule`** converts the YAML-facing `Rules` (smart
@@ -81,6 +90,27 @@ wrapped handler (a ban should respond immediately, not reach the backend).
    (`WithIP`, `WithReason`, `WithStatusCode`, etc.); block events are logged
    through it when `EnableBlockLogs` is true (default), from whichever
    handler performed the block.
+10. **`pkg/fail2ban/store/redisstore`** is the optional Redis-backed
+    `store.Store`, enabled via `Config.Redis.Address` (root `fail2ban.go`'s
+    `New` picks it over `store/memory` when set). It's a hand-rolled RESP2
+    client (`client.go`/`resp.go`, stdlib-only: `net`, `bufio`, `strconv`,
+    `hash/fnv`) — no third-party Redis library, since Yaegi compatibility
+    for one isn't guaranteed. `Store.Update` does a plain `GET` then
+    `SET ... EX ...` (no Lua/EVAL, no transactions), guarded by an
+    in-process sharded `sync.Mutex` keyed by IP so concurrent requests
+    within one plugin instance never race; a small, self-healing race
+    window remains only *across* independent Traefik instances sharing the
+    same Redis keyspace — an accepted tradeoff for a simpler client.
+    `IPViewed` is (de)serialized via `ipchecking.(IPViewed).Encode`/
+    `DecodeIPViewed` (`"viewedUnixMilli:count:denied"`, no reflection).
+    Keys are namespaced `fail2ban:<listName>:<ip>`; `listName` defaults to
+    the Traefik middleware instance name (the 4th `New` param) unless
+    `Config.Redis.ListName` overrides it — same name across instances
+    shares a ban list, different names isolate it. `redisstore.New` PINGs
+    once at construction (fails plugin load on a bad address, i.e. fails
+    *closed* on misconfiguration); any error from a later `Get`/`Update`
+    call is surfaced to `Fail2Ban`, which fails *open* (see point 5) —
+    Redis going down after a successful start never blocks traffic.
 
 Because this plugin runs inside Yaegi (Traefik's Go interpreter) in
 production, avoid introducing dependencies or stdlib features Yaegi can't
