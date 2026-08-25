@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/tomMoulard/fail2ban/pkg/chain"
 	"github.com/tomMoulard/fail2ban/pkg/fail2ban"
 	f2bHandler "github.com/tomMoulard/fail2ban/pkg/fail2ban/handler"
+	"github.com/tomMoulard/fail2ban/pkg/fail2ban/store/redisstore"
 	"github.com/tomMoulard/fail2ban/pkg/ipchecking"
 	lAllow "github.com/tomMoulard/fail2ban/pkg/list/allow"
 	lDeny "github.com/tomMoulard/fail2ban/pkg/list/deny"
@@ -35,6 +37,27 @@ type SourceCriterion struct {
 	RequestHeaderName string `yaml:"requestHeaderName"`
 }
 
+// RedisConfig configures an optional Redis-backed ban list, so the ban
+// state can survive a Traefik restart and be shared across multiple
+// Traefik/middleware instances. Leave Address empty to keep the default,
+// in-memory, per-instance behavior.
+type RedisConfig struct {
+	// Address is the "host:port" of the Redis (or Redis-protocol-compatible)
+	// server. Empty disables Redis and keeps the default in-memory store.
+	Address string `yaml:"address"`
+	// Password is sent via AUTH on connect, if non-empty.
+	Password string `yaml:"password"`
+	// DB is the database index selected via SELECT on connect, if non-zero.
+	DB int `yaml:"db"`
+	// ListName namespaces the ban list so multiple middleware
+	// instances/routes can share (same ListName) or isolate (different
+	// ListName) ban state. Defaults to the middleware instance name.
+	ListName string `yaml:"listName"`
+	// Timeout bounds every Redis command's round trip, expressed as a
+	// smart duration string, e.g. "200ms". Defaults to 200ms if empty.
+	Timeout string `yaml:"timeout"`
+}
+
 // Config struct.
 type Config struct {
 	Denylist        List            `yaml:"denylist"`
@@ -42,6 +65,7 @@ type Config struct {
 	Rules           rules.Rules     `yaml:"port"`
 	SourceCriterion SourceCriterion `yaml:"sourceCriterion"`
 	EnableBlockLogs bool            `yaml:"enableBlockLogs"`
+	Redis           RedisConfig     `yaml:"redis"`
 
 	// deprecated
 	Blacklist List `yaml:"blacklist"`
@@ -82,9 +106,48 @@ func ImportIP(list List) ([]string, error) {
 	return rlist, nil
 }
 
+// newFail2Ban builds the Fail2Ban tracker, backed by Redis if
+// config.Redis.Address is set, or by the default in-memory store otherwise.
+// instanceName is the Traefik middleware instance name, used as the default
+// Redis list name when config.Redis.ListName is not explicitly set.
+func newFail2Ban(config *Config, r rules.RulesTransformed, allowNetIPs ipchecking.NetIPs, instanceName string) (*fail2ban.Fail2Ban, error) {
+	if config.Redis.Address == "" {
+		return fail2ban.New(r, allowNetIPs), nil
+	}
+
+	listName := config.Redis.ListName
+	if listName == "" {
+		listName = instanceName
+	}
+
+	var timeout time.Duration
+
+	if config.Redis.Timeout != "" {
+		var err error
+
+		timeout, err = time.ParseDuration(config.Redis.Timeout)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse redis timeout duration: %w", err)
+		}
+	}
+
+	redisStore, err := redisstore.New(redisstore.Config{
+		Address:  config.Redis.Address,
+		Password: config.Redis.Password,
+		DB:       config.Redis.DB,
+		ListName: listName,
+		Timeout:  timeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create redis-backed ban store: %w", err)
+	}
+
+	return fail2ban.NewWithStore(r, allowNetIPs, redisStore), nil
+}
+
 // New instantiates and returns the required components used to handle a HTTP
 // request.
-func New(_ context.Context, next http.Handler, config *Config, _ string) (http.Handler, error) {
+func New(_ context.Context, next http.Handler, config *Config, name string) (http.Handler, error) {
 	if !config.Rules.Enabled {
 		logger.Info("Plugin: FailToBan is disabled")
 
@@ -143,7 +206,10 @@ func New(_ context.Context, next http.Handler, config *Config, _ string) (http.H
 		return nil, fmt.Errorf("error when Transforming rules: %w", err)
 	}
 
-	f2b := fail2ban.New(rules, allowNetIPs)
+	f2b, err := newFail2Ban(config, rules, allowNetIPs, name)
+	if err != nil {
+		return nil, err
+	}
 
 	c := chain.New(
 		next,

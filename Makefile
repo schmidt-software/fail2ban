@@ -16,6 +16,13 @@ TEST_ARGS ?= -cover -race -tags DEBUG,TEST
 test:
 	go test ${TEST_ARGS} ./...
 
+# Requires a reachable Redis at $$REDIS_TEST_ADDR (default localhost:6379),
+# e.g.: docker run --rm -d -p 6379:6379 redis:7-alpine
+.PHONY: test-redis
+REDIS_TEST_ADDR ?= localhost:6379
+test-redis:
+	REDIS_TEST_ADDR=${REDIS_TEST_ADDR} go test -race -tags DEBUG,TEST,redis_integration ./pkg/fail2ban/store/redisstore/...
+
 vendor:
 	go mod vendor -v
 

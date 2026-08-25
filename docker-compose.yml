@@ -16,6 +16,13 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - .:/plugins-local/src/github.com/tomMoulard/fail2ban/
     tty: true
+    depends_on:
+      - redis
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - 6379:6379
 
   whoami:
     image: traefik/whoami # https://github.com/traefik/whoami
@@ -35,6 +42,7 @@ services:
       traefik.http.middlewares.fail2ban-local.plugin.fail2ban-local.rules.urlregexps[1].regexp: /yes
       traefik.http.middlewares.fail2ban-local.plugin.fail2ban-local.rules.urlregexps[1].mode: allow
       traefik.http.middlewares.fail2ban-local.plugin.fail2ban-local.rules.statuscode: "400,401,403-499"
+      traefik.http.middlewares.fail2ban-local.plugin.fail2ban-local.redis.address: redis:6379
 
       traefik.http.routers.fail2ban-registry.rule: Host(`fail2ban-registry.localhost`)
       traefik.http.routers.fail2ban-registry.middlewares: fail2ban-registry

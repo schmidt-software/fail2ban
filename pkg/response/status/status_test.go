@@ -114,7 +114,7 @@ func TestStatus(t *testing.T) {
 				Findtime: 300 * time.Second,
 				Bantime:  300 * time.Second,
 			}, nil)
-			f2b.IPs = test.ips
+			f2b.Seed(test.ips)
 			d, err := New(next, test.codeRanges, f2b, true)
 			require.NoError(t, err)
 
@@ -128,15 +128,16 @@ func TestStatus(t *testing.T) {
 			d.ServeHTTP(recorder, req)
 			t.Logf("recorder: %+v", recorder)
 
-			require.Equal(t, len(test.expectedIPViewed), len(f2b.IPs))
+			require.Equal(t, len(test.expectedIPViewed), f2b.Len())
 
 			// workaround for time.Now() not matching between expected and actual
 			for k, v := range test.expectedIPViewed {
-				assert.Contains(t, f2b.IPs, k)
+				got, ok := f2b.Get(k)
+				assert.True(t, ok)
 
 				// copy timestamp, as it will not match otherwise. Then compare
-				v.Viewed = f2b.IPs[k].Viewed
-				assert.Equal(t, v, f2b.IPs[k])
+				v.Viewed = got.Viewed
+				assert.Equal(t, v, got)
 			}
 
 			assert.Equal(t, test.expectedStatus, recorder.Code)
@@ -232,9 +233,7 @@ func TestHeaderCopying(t *testing.T) {
 
 			f2b := fail2ban.New(rulesTransformed, nil)
 			// Set IP viewed state
-			for ip, viewed := range test.ips {
-				f2b.IPs[ip] = viewed
-			}
+			f2b.Seed(test.ips)
 
 			statusHandler, err := New(next, test.codeRanges, f2b, true)
 			require.NoError(t, err)

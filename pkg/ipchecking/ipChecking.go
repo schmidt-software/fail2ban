@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -14,6 +15,48 @@ type IPViewed struct {
 	Viewed time.Time
 	Count  int
 	Denied bool
+}
+
+// ipViewedFieldCount is the number of colon-separated fields in the Encode
+// output ("viewedUnixMilli:count:denied").
+const ipViewedFieldCount = 3
+
+// Encode serializes an IPViewed into a compact, human-readable string
+// suitable for storing in an external key-value store. Viewed is truncated
+// to millisecond precision.
+func (v IPViewed) Encode() string {
+	denied := "0"
+	if v.Denied {
+		denied = "1"
+	}
+
+	return strconv.FormatInt(v.Viewed.UnixMilli(), 10) + ":" + strconv.Itoa(v.Count) + ":" + denied
+}
+
+// DecodeIPViewed parses a string produced by IPViewed.Encode.
+func DecodeIPViewed(s string) (IPViewed, error) {
+	parts := strings.SplitN(s, ":", ipViewedFieldCount)
+	if len(parts) != ipViewedFieldCount {
+		return IPViewed{}, fmt.Errorf("ipchecking: malformed IPViewed value %q", s)
+	}
+
+	viewedMs, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return IPViewed{}, fmt.Errorf("ipchecking: failed to parse viewed timestamp in %q: %w", s, err)
+	}
+
+	count, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return IPViewed{}, fmt.Errorf("ipchecking: failed to parse count in %q: %w", s, err)
+	}
+
+	denied := parts[2] == "1"
+
+	return IPViewed{
+		Viewed: time.UnixMilli(viewedMs),
+		Count:  count,
+		Denied: denied,
+	}, nil
 }
 
 // NetIP struct that holds an NetIP IP address, and a IP network.

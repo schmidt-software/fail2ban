@@ -96,6 +96,44 @@ testData:
 |---|---|---|
 | `enableBlockLogs` | `true` | When `true`, a structured log entry is emitted each time an IP is blocked (denylist, ban, or status-code ban). Set to `false` to suppress these logs. |
 
+### Redis-backed ban list
+
+By default, the ban list is kept in memory: it is lost on every Traefik
+restart, and each Traefik instance tracks its own, independent list. To
+persist the ban list across restarts and share it between multiple Traefik
+instances, back it with Redis:
+
+```yml
+testData:
+  redis:
+    address: "redis:6379"
+  rules:
+    bantime: "3h"
+    findtime: "10m"
+    maxretry: 4
+    enabled: true
+```
+
+| Field | Default | Description |
+|---|---|---|
+| `address` | _(empty)_ | Redis `host:port`. Leave empty (the default) to keep the in-memory ban list. |
+| `password` | _(empty)_ | Sent via `AUTH` on connect, if set. |
+| `db` | `0` | Redis database index selected via `SELECT` on connect. |
+| `listName` | middleware instance name | Namespaces the ban list. Give two middleware instances/routes the same `listName` to have them **share** one ban list; leave it unset (or use different values) to keep them **isolated**. |
+| `timeout` | `200ms` | Per-command timeout, as a smart duration string (e.g. `"200ms"`, `"1s"`). |
+
+Notes:
+- If Redis is unreachable when the plugin starts, the middleware fails to
+  load (fix the configuration/connectivity and reload).
+- If Redis becomes unreachable *after* a successful start, the plugin fails
+  open: requests are allowed through and the error is logged, rather than
+  blocking traffic because the ban list is temporarily unavailable.
+- Middleware instances that share a `listName` should be configured with
+  the same `rules` (`bantime`/`findtime`/`maxretry`); each request applies
+  the rules of whichever instance handled it, so mismatched rules on a
+  shared list produce inconsistent ban behavior.
+- TLS, connection pooling, and Redis Cluster are not supported.
+
 ### Allowlist
 You can allowlist some IP using this:
 ```yml

@@ -289,6 +289,38 @@ func TestFail2Ban(t *testing.T) {
 			newError:     false,
 			expectStatus: http.StatusTooManyRequests,
 		},
+		{
+			name: "redis unreachable address fails closed at construction",
+			cfg: &Config{
+				Rules: rules.Rules{
+					Enabled:  true,
+					Bantime:  "300s",
+					Findtime: "300s",
+					Maxretry: 20,
+				},
+				Redis: RedisConfig{
+					Address: "127.0.0.1:1", // nothing listens here
+					Timeout: "50ms",
+				},
+			},
+			newError: true,
+		},
+		{
+			name: "redis invalid timeout fails closed at construction",
+			cfg: &Config{
+				Rules: rules.Rules{
+					Enabled:  true,
+					Bantime:  "300s",
+					Findtime: "300s",
+					Maxretry: 20,
+				},
+				Redis: RedisConfig{
+					Address: "127.0.0.1:1",
+					Timeout: "not-a-duration",
+				},
+			},
+			newError: true,
+		},
 	}
 
 	for _, test := range tests {

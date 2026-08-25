@@ -3,7 +3,10 @@ package ipchecking_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/tomMoulard/fail2ban/pkg/ipchecking"
 )
 
@@ -36,6 +39,80 @@ func Example() {
 	// true
 	// true
 	// false
+}
+
+func TestIPViewedEncodeDecodeRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		v    ipchecking.IPViewed
+	}{
+		{
+			name: "zero value",
+			v:    ipchecking.IPViewed{},
+		},
+		{
+			name: "denied with count",
+			v: ipchecking.IPViewed{
+				Viewed: time.Date(2026, 8, 25, 12, 0, 0, 0, time.UTC),
+				Count:  42,
+				Denied: true,
+			},
+		},
+		{
+			name: "not denied",
+			v: ipchecking.IPViewed{
+				Viewed: time.Date(1970, 1, 1, 0, 0, 1, 0, time.UTC),
+				Count:  0,
+				Denied: false,
+			},
+		},
+		{
+			name: "large count",
+			v: ipchecking.IPViewed{
+				Viewed: time.Date(2038, 1, 19, 3, 14, 7, 0, time.UTC),
+				Count:  1_000_000,
+				Denied: true,
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			encoded := test.v.Encode()
+
+			got, err := ipchecking.DecodeIPViewed(encoded)
+			require.NoError(t, err)
+
+			assert.True(t, test.v.Viewed.Equal(got.Viewed), "Viewed: want %v, got %v", test.v.Viewed, got.Viewed)
+			assert.Equal(t, test.v.Count, got.Count)
+			assert.Equal(t, test.v.Denied, got.Denied)
+		})
+	}
+}
+
+func TestDecodeIPViewedMalformed(t *testing.T) {
+	t.Parallel()
+
+	tests := []string{
+		"",
+		"not-enough-fields",
+		"1:2",
+		"abc:1:0",
+		"1000:abc:0",
+	}
+
+	for _, s := range tests {
+		t.Run(s, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := ipchecking.DecodeIPViewed(s)
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestNetIPParseNetIP(t *testing.T) {

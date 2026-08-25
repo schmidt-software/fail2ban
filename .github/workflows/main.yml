@@ -23,3 +23,30 @@ jobs:
         run: |
           make ci
           git diff --exit-code
+
+  redis-integration:
+    name: Redis Integration Tests
+    runs-on: ubuntu-latest
+
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: Redis-backed store integration tests
+        env:
+          REDIS_TEST_ADDR: localhost:6379
+        run: make test-redis

@@ -79,6 +79,10 @@ issues:
       text: 'G304: Potential file inclusion via variable'
       linters:
         - gosec
+    - path: 'pkg/fail2ban/store/redisstore/store.go'
+      text: 'error is not nil .* but it returns nil' # deliberate: a corrupt/foreign stored value is treated as not-found, not as an error
+      linters:
+        - nilerr
     - text: 'use of `fmt.Printf` forbidden' # FIXME: add revert this change ASAP
       linters:
         - forbidigo

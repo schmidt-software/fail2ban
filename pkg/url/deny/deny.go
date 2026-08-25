@@ -9,9 +9,7 @@ import (
 	"github.com/tomMoulard/fail2ban/pkg/chain"
 	"github.com/tomMoulard/fail2ban/pkg/data"
 	"github.com/tomMoulard/fail2ban/pkg/fail2ban"
-	"github.com/tomMoulard/fail2ban/pkg/ipchecking"
 	"github.com/tomMoulard/fail2ban/pkg/logger"
-	"github.com/tomMoulard/fail2ban/pkg/utils/time"
 )
 
 type deny struct {
@@ -34,18 +32,9 @@ func (d *deny) ServeHTTP(w http.ResponseWriter, r *http.Request) (*chain.Status,
 		return nil, errors.New("failed to get data from request context")
 	}
 
-	d.f2b.MuIP.Lock()
-	defer d.f2b.MuIP.Unlock()
-
-	ip := d.f2b.IPs[reqData.RemoteIP]
-
 	for _, reg := range d.regs {
 		if reg.MatchString(r.URL.String()) {
-			d.f2b.IPs[reqData.RemoteIP] = ipchecking.IPViewed{
-				Viewed: time.Now(),
-				Count:  ip.Count + 1,
-				Denied: true,
-			}
+			d.f2b.Ban(reqData.RemoteIP)
 
 			if d.enableBlockLogs {
 				logger.Info("Plugin: FailToBan: IP blocked",
